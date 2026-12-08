@@ -1,7 +1,8 @@
 const { Client } = require('pg');
 const { PostgreSqlContainer} = require('@testcontainers/postgresql');
 const { getContainerRuntimeClient } = require('testcontainers/build/container-runtime');
-const {fail} = require("assert");
+const assert = require("node:assert/strict");
+const { describe, it } = require("node:test");
 
 const logo = "\n" +
     "████████╗███████╗███████╗████████╗ ██████╗ ██████╗ ███╗   ██╗████████╗ █████╗ ██╗███╗   ██╗███████╗██████╗ ███████╗ \n" +
@@ -31,7 +32,7 @@ const ohNo = "" +
 const CLOUD_DOCKER_LABEL = "cloud.docker.run.version";
 
 describe('GenericContainer', () => {
-    it('tcc cloud engine', async () => {
+    it('tcc cloud engine', { timeout: 180000 }, async () => {
         const containerRuntime = await getContainerRuntimeClient();
         const info = containerRuntime.info;
         const { serverVersion, operatingSystem, labels } = info.containerRuntime;
@@ -39,10 +40,11 @@ describe('GenericContainer', () => {
         const isWithCloudLabel = labels && labels.find(label => label.includes(CLOUD_DOCKER_LABEL));
         const isTestcontainersDesktop = serverVersion.includes('Testcontainers Desktop');
         const isTestcontainersCloud = serverVersion.includes('testcontainerscloud');
-        if (!(isTestcontainersDesktop || isTestcontainersCloud || isWithCloudLabel)) {
+        const isExpectedRuntime = isTestcontainersDesktop || isTestcontainersCloud || isWithCloudLabel;
+        if (!isExpectedRuntime) {
             console.log(ohNo)
-            fail()
         }
+        assert.ok(isExpectedRuntime, `unexpected container runtime: ${serverVersion}`);
 
         let runtimeName = "Testcontainers Cloud";
         if (!isTestcontainersCloud && !isWithCloudLabel) {
@@ -55,7 +57,7 @@ describe('GenericContainer', () => {
         console.log(logo.replace("::::::", runtimeName));
     });
 
-    it('create postgresql container', async () => {
+    it('create postgresql container', { timeout: 180000 }, async () => {
         const initScript = `
             create table guides
             (
@@ -81,18 +83,38 @@ describe('GenericContainer', () => {
             ;
         `
 
-        const container = await new PostgreSqlContainer("postgres:14-alpine")
-            .withCopyContentToContainer([{content: initScript, target: '/docker-entrypoint-initdb.d/init.sql'}])
-            .start();
-        const client = new Client({
-            connectionString: container.getConnectionUri(),
-        });
-        await client.connect();
+        let container;
+        let client;
+        let testError;
+        try {
+            container = await new PostgreSqlContainer("postgres:14-alpine")
+                .withCopyContentToContainer([{content: initScript, target: '/docker-entrypoint-initdb.d/init.sql'}])
+                .start();
+            client = new Client({
+                connectionString: container.getConnectionUri(),
+            });
+            await client.connect();
 
-        const result = await client.query("SELECT COUNT(*) FROM guides");
-        expect(result.rows[0]).toEqual({ "count": "6" });
+            const result = await client.query("SELECT COUNT(*) FROM guides");
+            assert.deepEqual(result.rows[0], { "count": "6" });
+        } catch (error) {
+            testError = error;
+        }
 
-        await client.end();
-        await container.stop();
+        const cleanupErrors = [];
+        for (const [name, resource, close] of [
+            ["PostgreSQL client", client, () => client.end()],
+            ["PostgreSQL container", container, () => container.stop()],
+        ]) {
+            if (!resource) continue;
+            try {
+                await close();
+            } catch (error) {
+                cleanupErrors.push(new Error(`failed to close ${name}`, { cause: error }));
+            }
+        }
+
+        if (testError) throw testError;
+        if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "resource cleanup failed");
     });
 });
