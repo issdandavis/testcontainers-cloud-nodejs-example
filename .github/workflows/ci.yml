@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main ]
@@ -8,19 +11,51 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  contract:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - name: Setup Node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: '24.x'
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --engine-strict
+      - name: Check JavaScript syntax
+        run: npm run test:syntax
+      - name: Verify the runtime contract
+        run: npm run test:contract
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+      - name: Reject high or critical development-tree advisories
+        run: npm audit --audit-level=high
+
+  cloud-integration:
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TC_CLOUD_TOKEN: ${{ secrets.TC_CLOUD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --engine-strict
       - name: Setup Testcontainers Cloud Client
+        if: env.TC_CLOUD_TOKEN != ''
         uses: atomicjar/testcontainers-cloud-setup-action@v1
         with:
-          token: ${{ secrets.TC_CLOUD_TOKEN }}
+          token: ${{ env.TC_CLOUD_TOKEN }}
           wait: true
-      - name: Run example
-        run: |
-          make test
+      - name: Run cloud integration tests
+        if: env.TC_CLOUD_TOKEN != ''
+        run: npm run test:integration
+      - name: Explain skipped integration tests
+        if: env.TC_CLOUD_TOKEN == ''
+        run: echo "Cloud integration skipped because TC_CLOUD_TOKEN is unavailable."
